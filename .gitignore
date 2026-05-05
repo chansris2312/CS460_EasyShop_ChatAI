@@ -1,0 +1,35 @@
+# Python
+agent/.venv/
+agent/__pycache__/
+agent/plugins/__pycache__/
+agent/utils/__pycache__/
+**/__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+*.egg-info/
+.eggs/
+dist/
+build/
+*.so
+
+# Environment secrets — never commit real keys
+agent/.env
+frontend/.env
+
+# Frontend build artifacts & dependencies
+frontend/node_modules/
+frontend/dist/
+frontend/.vite/
+
+# Claude Code local state (memory, session cache)
+.claude/
+
+# OS / editor noise
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+.idea/
+.vscode/
+*.log

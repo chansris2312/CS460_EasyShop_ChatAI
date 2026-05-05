@@ -1,0 +1,25 @@
+# LiveKit (pinned to the 1.5 line — the agents framework, plugins, and
+# protocol need to stay version-aligned).
+livekit-agents>=1.5.0,<2.0.0
+livekit-plugins-silero>=1.5.0,<2.0.0
+livekit-plugins-openai>=1.5.0,<2.0.0
+
+# STT
+faster-whisper>=1.1.0
+
+# LLM (Ollama via OpenAI-compatible API; client is pulled in by the plugin
+# but pinned here for explicitness).
+openai>=1.60.0
+
+# TTS fallback (OmniVoice installed separately via git)
+pyttsx3>=2.98
+
+# Token / chat / health server
+fastapi>=0.115.0
+uvicorn[standard]>=0.34.0
+pydantic>=2.10.0
+
+# Misc
+python-dotenv>=1.0.1
+httpx>=0.27.0
+numpy>=1.26.0
