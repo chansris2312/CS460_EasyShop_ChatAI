@@ -147,6 +147,9 @@ class WhisperSTT(stt.STT):
                 language=lang,
                 vad_filter=False,
                 beam_size=self._opts.beam_size,
+                # Each utterance is independent (VAD-gated), so feeding the
+                # previous segment's text back as context just wastes compute.
+                condition_on_previous_text=False,
             )
             text = "".join(s.text for s in segments).strip()
             return text, info.language

@@ -216,7 +216,7 @@ async def entrypoint(ctx: JobContext) -> None:
         )
 
     # ── Build pipeline plugins ───────────────────────────────────────────
-    stt = WhisperSTT()
+    stt = WhisperSTT(beam_size=1)
     llm = build_typhoon_llm()
     tts_engine = OmniVoiceTTS()
     vad = silero.VAD.load()
@@ -233,6 +233,8 @@ async def entrypoint(ctx: JobContext) -> None:
         # away; if confirmed, it plays immediately — saving one full OmniVoice
         # diffusion pass (~1-2 s) of perceived latency on every short query.
         turn_handling={
+            # Reduce silence wait from 500ms → 200ms: saves ~300ms every turn.
+            "endpointing": {"min_delay": 0.2, "max_delay": 1.5},
             "preemptive_generation": {"enabled": True, "preemptive_tts": True},
         },
     )
