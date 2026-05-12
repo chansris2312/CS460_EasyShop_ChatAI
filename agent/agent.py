@@ -34,8 +34,11 @@ except Exception as e:
 import asyncio
 import logging
 import os
+from collections.abc import AsyncGenerator, AsyncIterable
+from typing import Any
 
 from dotenv import load_dotenv
+from livekit import rtc
 from livekit.agents import (
     Agent,
     AgentSession,
@@ -43,7 +46,9 @@ from livekit.agents import (
     WorkerOptions,
     WorkerPermissions,
     cli,
+    tokenize,
 )
+from livekit.agents import utils as lk_utils
 from livekit.agents.voice.room_io import RoomOptions
 from livekit.plugins import silero
 
@@ -62,6 +67,88 @@ logging.basicConfig(
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 log = logging.getLogger("agent")
+
+# ── Parallel-synthesis agent ─────────────────────────────────────────────────
+# Sentinel used in the synthesis queue below.
+_QUEUE_DONE: object = object()
+
+
+class TacoAgent(Agent):
+    """Agent subclass that pipelines TTS sentence synthesis.
+
+    The framework's default tts_node synthesises sentences sequentially —
+    sentence N+1 doesn't start until all of sentence N's PCM frames have
+    been pushed to the audio buffer.  Here we fire a synthesis task for
+    each sentence as soon as its text is available, so OmniVoice diffusion
+    for sentence N+1 runs while sentence N is already playing.  For a
+    typical 2-sentence response this eliminates the inter-sentence gap
+    entirely.
+    """
+
+    async def tts_node(  # type: ignore[override]
+        self,
+        text: AsyncIterable[str],
+        model_settings: Any,
+    ) -> AsyncGenerator[rtc.AudioFrame, None]:
+        activity = self._get_activity_or_raise()
+        if activity.tts is None:
+            raise RuntimeError(
+                "`tts_node` requires tts= in AgentSession."
+            )
+        tts_engine = activity.tts
+        conn_options = activity.session.conn_options.tts_conn_options
+
+        # blingfire handles English sentence boundaries without a hard
+        # minimum-length floor (unlike basic.SentenceTokenizer's min=20).
+        sent_stream = tokenize.blingfire.SentenceTokenizer(retain_format=True).stream()
+
+        async def _synth_sentence(sentence: str) -> list[rtc.AudioFrame]:
+            frames: list[rtc.AudioFrame] = []
+            async with tts_engine.synthesize(sentence, conn_options=conn_options) as s:
+                async for audio in s:
+                    frames.append(audio.frame)
+            return frames
+
+        # Up to 4 synthesis tasks may be in flight simultaneously.
+        # For 1-3 sentence responses this bound is never reached.
+        pending: asyncio.Queue[asyncio.Task[list[rtc.AudioFrame]] | object] = (
+            asyncio.Queue(maxsize=4)
+        )
+
+        async def _fill_queue() -> None:
+            # Push LLM tokens into the sentence tokenizer concurrently with
+            # collecting complete sentences and dispatching synthesis tasks.
+            async def _push_text() -> None:
+                async for chunk in text:
+                    sent_stream.push_text(chunk)
+                sent_stream.end_input()
+
+            push_task = asyncio.create_task(_push_text())
+            try:
+                async for ev in sent_stream:
+                    sentence = ev.token.strip()
+                    if sentence:
+                        task: asyncio.Task[list[rtc.AudioFrame]] = asyncio.create_task(
+                            _synth_sentence(sentence)
+                        )
+                        await pending.put(task)
+            finally:
+                await lk_utils.aio.cancel_and_wait(push_task)
+
+            await pending.put(_QUEUE_DONE)
+            await sent_stream.aclose()
+
+        fill_task = asyncio.create_task(_fill_queue())
+        try:
+            while True:
+                item = await pending.get()
+                if item is _QUEUE_DONE:
+                    break
+                frames = await item  # type: ignore[union-attr]
+                for frame in frames:
+                    yield frame
+        finally:
+            await lk_utils.aio.cancel_and_wait(fill_task)
 
 
 async def entrypoint(ctx: JobContext) -> None:
@@ -134,8 +221,21 @@ async def entrypoint(ctx: JobContext) -> None:
     tts_engine = OmniVoiceTTS()
     vad = silero.VAD.load()
 
-    agent = Agent(instructions=get_system_prompt())
-    session = AgentSession(stt=stt, llm=llm, tts=tts_engine, vad=vad)
+    agent = TacoAgent(instructions=get_system_prompt())
+    session = AgentSession(
+        stt=stt,
+        llm=llm,
+        tts=tts_engine,
+        vad=vad,
+        # preemptive_tts: start synthesising the first sentence while VAD is
+        # still deciding whether the user has finished speaking.  If the turn
+        # is discarded (user said more), the pre-synthesised audio is thrown
+        # away; if confirmed, it plays immediately — saving one full OmniVoice
+        # diffusion pass (~1-2 s) of perceived latency on every short query.
+        turn_handling={
+            "preemptive_generation": {"enabled": True, "preemptive_tts": True},
+        },
+    )
 
     # ── Session-level diagnostics ────────────────────────────────────────
     # `user_state_changed` is the session's view of VAD: user goes to
@@ -246,6 +346,17 @@ async def entrypoint(ctx: JobContext) -> None:
         tts_backend=tts_engine.backend_name,
         whisper_lang=stt.language or "en",
     )
+
+    # Pre-load OmniVoice into VRAM now so the first user turn doesn't pay
+    # the model-load penalty mid-conversation.
+    async def _warmup_tts() -> None:
+        try:
+            await tts_engine._ensure_backend()
+            log.info("TTS warm-up complete backend=%s", tts_engine.backend_name)
+        except Exception:
+            log.warning("TTS warm-up failed (non-fatal)", exc_info=True)
+
+    asyncio.create_task(_warmup_tts())
     log.info("Pipeline ready tts_backend=%s", tts_engine.backend_name)
 
 

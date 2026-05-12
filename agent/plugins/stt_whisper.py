@@ -65,7 +65,7 @@ class WhisperSTT(stt.STT):
         )
         env_lang = os.getenv("WHISPER_LANGUAGE", "").strip() or None
         self._opts = _WhisperOptions(
-            model=model or os.getenv("WHISPER_MODEL", "medium"),
+            model=model or os.getenv("WHISPER_MODEL", "large-v3"),
             device=device or os.getenv("WHISPER_DEVICE", "cpu"),
             compute_type=compute_type or os.getenv("WHISPER_COMPUTE_TYPE", "int8"),
             language=language if language is not None else env_lang,

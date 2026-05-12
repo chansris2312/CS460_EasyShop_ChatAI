@@ -154,7 +154,7 @@ async def health() -> dict[str, Any]:
         "livekit": {"reachable": False, "url": LIVEKIT_URL},
         "whisper": {
             "loaded": False,
-            "model": os.getenv("WHISPER_MODEL", "medium"),
+            "model": os.getenv("WHISPER_MODEL", "large-v3"),
             "device": _resolve_device("WHISPER_DEVICE", "cpu"),
         },
         "tts_backend": "unknown",
