@@ -74,7 +74,8 @@ _QUEUE_DONE: object = object()
 
 
 class TacoAgent(Agent):
-    """Agent subclass that pipelines TTS sentence synthesis.
+    """Agent subclass that pipelines TTS sentence synthesis and streams LLM
+    tokens to the frontend as interim transcript packets.
 
     The framework's default tts_node synthesises sentences sequentially —
     sentence N+1 doesn't start until all of sentence N's PCM frames have
@@ -83,7 +84,16 @@ class TacoAgent(Agent):
     for sentence N+1 runs while sentence N is already playing.  For a
     typical 2-sentence response this eliminates the inter-sentence gap
     entirely.
+
+    Token streaming: each LLM chunk is published over the data channel as
+    a transcript packet with final=False so the user sees the response
+    building word-by-word.  The conversation_item_added handler in
+    entrypoint fires the final=True packet once the full text is confirmed.
     """
+
+    def __init__(self, *, ctx: JobContext, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self._ctx = ctx
 
     async def tts_node(  # type: ignore[override]
         self,
@@ -119,8 +129,21 @@ class TacoAgent(Agent):
             # Push LLM tokens into the sentence tokenizer concurrently with
             # collecting complete sentences and dispatching synthesis tasks.
             async def _push_text() -> None:
+                accumulated = ""
                 async for chunk in text:
+                    accumulated += chunk
                     sent_stream.push_text(chunk)
+                    # Publish cumulative text so the frontend can show the
+                    # response building word-by-word (final=True comes from
+                    # conversation_item_added once the full text is confirmed).
+                    asyncio.create_task(
+                        publish_transcript(
+                            self._ctx,
+                            role="assistant",
+                            text=accumulated,
+                            final=False,
+                        )
+                    )
                 sent_stream.end_input()
 
             push_task = asyncio.create_task(_push_text())
@@ -221,7 +244,7 @@ async def entrypoint(ctx: JobContext) -> None:
     tts_engine = OmniVoiceTTS()
     vad = silero.VAD.load()
 
-    agent = TacoAgent(instructions=get_system_prompt())
+    agent = TacoAgent(ctx=ctx, instructions=get_system_prompt())
     session = AgentSession(
         stt=stt,
         llm=llm,

@@ -142,6 +142,7 @@ class _OmniVoiceBackend(_Backend):
         model: str,
         device: str,
         num_step: int,
+        speed: float,
     ) -> None:
         # Honor the requested device, but fall back to CPU if CUDA isn't
         # actually available. Without this, torch raises a confusing
@@ -171,6 +172,7 @@ class _OmniVoiceBackend(_Backend):
         self._model_name = model
         self._device = device
         self._num_step = num_step
+        self._speed = speed
         self._sample_rate = int(getattr(engine, "sampling_rate", _TARGET_SR))
         # Guards mid-session CPU downgrade so concurrent synthesize() calls
         # don't both reload the model after a cuDNN fault.
@@ -219,10 +221,12 @@ class _OmniVoiceBackend(_Backend):
         *,
         instruct: str | None = None,
         language: str | None = None,
+        speed: float | None = None,
     ) -> AsyncIterator[bytes]:
+        effective_speed = speed if speed is not None else self._speed
         log.info(
-            "OmniVoice.synthesize() text_len=%d language=%s instruct=%r preview=%r",
-            len(text), language, instruct[:60] if instruct else None, text[:60],
+            "OmniVoice.synthesize() text_len=%d language=%s speed=%.2f instruct=%r preview=%r",
+            len(text), language, effective_speed, instruct[:60] if instruct else None, text[:60],
         )
 
         def _run() -> np.ndarray:
@@ -233,6 +237,7 @@ class _OmniVoiceBackend(_Backend):
                     language=language,
                     instruct=instruct,
                     num_step=self._num_step,
+                    speed=effective_speed,
                 )
             arr = np.asarray(audios[0])
             if arr.dtype != np.int16:
@@ -359,6 +364,7 @@ class OmniVoiceTTS(tts.TTS):
         model: str | None = None,
         device: str | None = None,
         num_step: int | None = None,
+        speed: float | None = None,
         speaker_en: str | None = None,
         speaker_th: str | None = None,
     ) -> None:
@@ -371,6 +377,13 @@ class OmniVoiceTTS(tts.TTS):
         self._device = device or os.getenv("OMNIVOICE_DEVICE", "cpu")
         self._num_step = (
             num_step if num_step is not None else int(os.getenv("OMNIVOICE_NUM_STEP", "16"))
+        )
+        # 1.0 = model default rate (tends to run fast). 0.85 is a good
+        # starting point for natural-sounding conversational voice. Tune via
+        # OMNIVOICE_SPEED in .env — lower = slower, higher = faster.
+        self._speed = (
+            speed if speed is not None
+            else float(os.getenv("OMNIVOICE_SPEED", "0.85"))
         )
         # Per-language preset names. Detection happens per-utterance in
         # _OmniVoiceChunkedStream._run; these only choose *which* preset is
@@ -413,6 +426,7 @@ class OmniVoiceTTS(tts.TTS):
                         model=self._model,
                         device=self._device,
                         num_step=self._num_step,
+                        speed=self._speed,
                     )
                 else:
                     self._backend = _Pyttsx3Backend()

@@ -175,13 +175,17 @@ User holds mic button
       Silero VAD → Whisper STT (publishes "transcribing" event)
                  → final transcript published as TranscriptPacket{role:"user", final:true}
                  → Typhoon LLM (publishes "thinking" event)
-                 → response chunked into sentences
+                 → each LLM token published as TranscriptPacket{role:"assistant", final:false}
+                    (cumulative text grows word-by-word on the frontend)
+                 → response chunked into sentences for parallel TTS synthesis
                  → OmniVoice TTS (publishes "speaking" event)
+                    sentence N+1 synthesised while sentence N is playing
                  → audio frames published back to room
                  → publishes TranscriptPacket{role:"assistant", final:true} on completion
   → frontend:
       receives audio track → plays through speakers + drives MicButton hue
       receives data channel packets → updates Transcript + PipelineStatus
+      interim assistant bubbles (opacity 60%) grow token-by-token → snap to 100% on final
 ```
 
 ---
@@ -210,9 +214,13 @@ But we want to show the user when the agent is **transcribing** vs **thinking** 
 
 - Publish `stage: "transcribing"` immediately after VAD ends and before Whisper starts
 - Publish `stage: "thinking"` immediately after final user transcript, before Typhoon call
+- Publish each LLM token as `transcript{role:"assistant", text:<cumulative>, final:false}` — text grows with each token
 - Publish `stage: "speaking"` immediately after first TTS sentence is queued
 - Publish `stage: "idle"` after final TTS audio frame is sent
+- Publish `transcript{role:"assistant", text:<full>, final:true}` from `conversation_item_added` once the full response is confirmed
 - Publish `meta` packet **once** when the agent connects (so frontend knows TTS backend)
+
+**Token streaming implementation:** `TacoAgent.__init__` accepts `ctx: JobContext`. Inside `tts_node._push_text()`, each token chunk is accumulated into a running string and published as an interim transcript packet via `asyncio.create_task`. The final packet from `conversation_item_added` always arrives last (tasks are FIFO on the asyncio event loop), so `mergeTranscript` on the frontend correctly promotes the interim bubble to final.
 
 ---
 
@@ -362,7 +370,7 @@ LIVEKIT_ROOM=taco-room
 # Cloud LLM chosen for stronger Thai-language responses (§0).
 # Get an API key at https://opentyphoon.ai/. Never commit the real key.
 TYPHOON_BASE_URL=https://api.opentyphoon.ai/v1
-TYPHOON_MODEL=typhoon-v2.1-12b-instruct
+TYPHOON_MODEL=typhoon-v2.5-30b-a3b-instruct
 TYPHOON_API_KEY=
 # Bilingual system prompt — Typhoon mirrors the user's language so STT and
 # TTS agree on which preset to use. Numbered rules + ALL-CAPS keywords
@@ -374,8 +382,8 @@ TYPHOON_API_KEY=
 SYSTEM_PROMPT=You are Taco, a helpful AI voice assistant. Rules you must always follow: 1. ALWAYS reply in the SAME language the user used. 2. If the user speaks Thai, reply ENTIRELY in Thai. No English words. 3. If the user speaks English, reply ENTIRELY in English. No Thai words. 4. Be concise - voice responses should be 1-3 sentences maximum. 5. Never explain what language you are using or that you are translating. 6. Just answer the question directly and naturally.
 
 # Whisper
-WHISPER_MODEL=medium
-WHISPER_DEVICE=cpu             # cuda for GPU; float16 → int8 fallback on CPU
+WHISPER_MODEL=large-v3
+WHISPER_DEVICE=cuda            # cpu if no GPU; float16 → int8 fallback on CPU
 WHISPER_COMPUTE_TYPE=int8
 WHISPER_LANGUAGE=              # blank = auto-detect (needed for Thai)
 
@@ -391,7 +399,7 @@ OMNIVOICE_DEVICE=cuda:0        # cpu to force CPU even on GPU machines
 # Was tuned for the 6GB budget alongside a local Ollama (~4GB) + Whisper;
 # now that the LLM is cloud (Typhoon), there's headroom to bump back to
 # the OmniVoice default of 16 if quality matters more than latency.
-OMNIVOICE_NUM_STEP=8
+OMNIVOICE_NUM_STEP=4
 # Per-language voice presets (see §6.2). Auto-selected from response text:
 #   any Thai char → OMNIVOICE_SPEAKER_TH, otherwise OMNIVOICE_SPEAKER_EN
 # Available: taco, aria, brit (English) / taco_th, aria_th (Thai).
@@ -489,6 +497,8 @@ Open: **http://localhost:5173**
 - **Imports:** absolute paths in frontend (`@/components/...`), relative in agent.
 - **Commits:** one logical change per commit. Never commit `.env` or `node_modules`.
 - **TTS plugins:** `ChunkedStream._run` must accept `output_emitter: tts.AudioEmitter` and push frames via `output_emitter.push(...)`. Writing to `self._event_ch` directly works in older livekit-agents but silently produces no audio in 1.5.6+ (see §6.2).
+- **Parallel TTS synthesis:** `TacoAgent.tts_node` fires a synthesis task per sentence as soon as its text is ready, so OmniVoice diffusion for sentence N+1 overlaps playback of sentence N. Do not revert to sequential synthesis.
+- **Token streaming:** `TacoAgent` stores `ctx` and publishes cumulative interim transcript packets from `tts_node._push_text`. Do not remove — this is the "words appear as the AI thinks" UX.
 - **React `<StrictMode>` is currently OFF** in `frontend/src/main.tsx`. In dev it double-mounts `<LiveKitRoom>`, which connects→disconnects→reconnects the user participant; combined with default `close_on_disconnect=True` on the agent, this killed the session before any audio could flow. We compensated on the agent side (§8) but kept StrictMode off for now. Re-enable only after `<LiveKitRoom>` is wrapped in something idempotent across remounts.
 
 ---
@@ -514,7 +524,7 @@ Open: **http://localhost:5173**
 - Cloud sync / multi-device sync
 - User accounts / authentication beyond username
 - Database / long-term persistence
-- Streaming token-level Typhoon output (planned for v3)
+- ~~Streaming token-level Typhoon output~~ (implemented — see §5.3)
 - Multi-language UI (English only for v2)
 
 ---

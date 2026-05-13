@@ -2,13 +2,13 @@
 
 A local-first AI voice assistant with cloud LLM for strong Thai-language support.
 
-- **STT:** Whisper Medium (faster-whisper, in-process, VAD-gated)
-- **LLM:** Typhoon v2.1-12b-instruct via [OpenTyphoon](https://opentyphoon.ai/) (cloud, OpenAI-compatible)
-- **TTS:** OmniVoice (k2-fsa/OmniVoice) with pyttsx3 fallback
-- **Transport:** LiveKit Agent Framework + LiveKit JS SDK
+- **STT:** Whisper large-v3 (faster-whisper, in-process, VAD-gated, CUDA)
+- **LLM:** Typhoon v2.5-30b-a3b-instruct via [OpenTyphoon](https://opentyphoon.ai/) (cloud, OpenAI-compatible)
+- **TTS:** OmniVoice (k2-fsa/OmniVoice) with pyttsx3 fallback; parallel sentence synthesis
+- **Transport:** LiveKit Agent Framework + LiveKit JS SDK (WebRTC)
 - **Frontend:** React 19, TanStack Start, TanStack Router, Tailwind v4
 
-Push a mic button or type a message → AI thinks → AI replies with voice. The UI shows every stage of the pipeline in real time.
+Push a mic button or type a message → AI thinks → AI replies with voice. The UI shows every stage of the pipeline in real time, and LLM tokens stream word-by-word to the transcript as the AI generates.
 
 ---
 
@@ -97,9 +97,9 @@ Open **http://localhost:5173**
 | `LIVEKIT_API_KEY` | `devkey` | LiveKit API key |
 | `LIVEKIT_API_SECRET` | `secret` | LiveKit API secret |
 | `TYPHOON_API_KEY` | *(required)* | OpenTyphoon API key |
-| `TYPHOON_MODEL` | `typhoon-v2.1-12b-instruct` | Typhoon model ID |
-| `WHISPER_MODEL` | `medium` | Whisper model size |
-| `WHISPER_DEVICE` | `cpu` | `cpu` or `cuda` |
+| `TYPHOON_MODEL` | `typhoon-v2.5-30b-a3b-instruct` | Typhoon model ID |
+| `WHISPER_MODEL` | `large-v3` | Whisper model size |
+| `WHISPER_DEVICE` | `cuda` | `cpu` or `cuda` |
 | `OMNIVOICE_DEVICE` | `cuda:0` | `cpu` or `cuda:0`; auto-falls back if unavailable |
 | `OMNIVOICE_SPEAKER_EN` | `taco` | English voice preset |
 | `OMNIVOICE_SPEAKER_TH` | `taco_th` | Thai voice preset |
@@ -120,14 +120,16 @@ See `agent/.env.example` for the full list.
 User holds mic button
   → browser publishes mic track to LiveKit room
   → agent worker:
-      Silero VAD → Whisper STT
-                 → Typhoon LLM
-                 → OmniVoice TTS
+      Silero VAD → Whisper large-v3 STT
+                 → Typhoon LLM  ← tokens stream word-by-word to UI transcript
+                 → OmniVoice TTS  ← sentence N+1 synthesised while N plays
                  → audio frames back to room
   → frontend plays audio + updates UI via data channel events
 ```
 
 Pipeline states surfaced in the UI: **idle → listening → transcribing → thinking → speaking**
+
+LLM response appears word-by-word in the transcript at 60% opacity while the AI is generating, then snaps to full opacity when the turn is complete.
 
 ---
 
