@@ -1,162 +1,85 @@
-# Taco AI v2
+# Easy Shop
 
-A local-first AI voice assistant with cloud LLM for strong Thai-language support.
+A Steam key shop with an AI chat assistant. No build step — the backend serves the frontend directly.
 
-- **STT:** Whisper large-v3 (faster-whisper, in-process, VAD-gated, CUDA)
-- **LLM:** Typhoon v2.5-30b-a3b-instruct via [OpenTyphoon](https://opentyphoon.ai/) (cloud, OpenAI-compatible)
-- **TTS:** OmniVoice (k2-fsa/OmniVoice) with pyttsx3 fallback; parallel sentence synthesis
-- **Transport:** LiveKit Agent Framework + LiveKit JS SDK (WebRTC)
-- **Frontend:** React 19, TanStack Start, TanStack Router, Tailwind v4
-
-Push a mic button or type a message → AI thinks → AI replies with voice. The UI shows every stage of the pipeline in real time, and LLM tokens stream word-by-word to the transcript as the AI generates.
+- **LLM** — [Typhoon](https://opentyphoon.ai/) (cloud, OpenAI-compatible) powers the AI chat
+- **STT** — Typhoon ASR (`typhoon-asr-realtime`) transcribes mic input server-side
+- **TTS** — edge-tts (Microsoft neural voices) speaks AI replies server-side
 
 ---
 
 ## Prerequisites
 
 - Python 3.11+
-- Node.js 20+ and npm
-- Docker (for LiveKit server)
-- A [Typhoon API key](https://opentyphoon.ai/) — the LLM is cloud-only
+- A [Typhoon API key](https://opentyphoon.ai/)
 
 ---
 
-## One-time setup
+## Setup (first time only)
 
-### Python (agent)
-
-```bash
-cd agent
+```powershell
+cd backend
 python -m venv .venv
-.venv\Scripts\Activate.ps1          # Windows PowerShell
+.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-pip install git+https://github.com/k2-fsa/OmniVoice.git   # try first; pyttsx3 is the fallback
-```
-
-Copy and fill in your secrets:
-
-```bash
 copy .env.example .env
-# Set TYPHOON_API_KEY and LIVEKIT_* values
-```
-
-### Frontend
-
-```bash
-cd frontend
-npm install
-copy .env.example .env
-# Set VITE_TOKEN_SERVER_URL=http://localhost:8080
+# Open .env and set TYPHOON_API_KEY
 ```
 
 ---
 
-## Running (4 terminals, in order)
+## Run
 
-**1. LiveKit server**
-
-```bash
-docker run --rm -p 7880:7880 -p 7881:7881 -p 7882:7882/udp \
-  -e LIVEKIT_KEYS="devkey: secret" livekit/livekit-server --dev
-```
-
-**2. Agent worker**
-
-```bash
-cd agent
-.venv\Scripts\Activate.ps1
-python agent.py start
-```
-
-**3. Token / API server**
-
-```bash
-cd agent
+```powershell
+cd backend
 .venv\Scripts\Activate.ps1
 uvicorn token_server:app --port 8080
 ```
 
-**4. Frontend dev server**
+Then open **http://localhost:8080** in your browser.
 
-```bash
-cd frontend
-npm run dev
-```
-
-Open **http://localhost:5173**
+> Do not open `Easy Shop.html` directly from disk — Chrome blocks local file requests needed by Babel.
 
 ---
 
-## Environment variables
+## Environment variables (`backend/.env`)
 
-### `agent/.env`
-
-| Variable | Default | Description |
+| Variable | Required | Description |
 |---|---|---|
-| `LIVEKIT_URL` | `ws://localhost:7880` | LiveKit server WebSocket URL |
-| `LIVEKIT_API_KEY` | `devkey` | LiveKit API key |
-| `LIVEKIT_API_SECRET` | `secret` | LiveKit API secret |
-| `TYPHOON_API_KEY` | *(required)* | OpenTyphoon API key |
-| `TYPHOON_MODEL` | `typhoon-v2.5-30b-a3b-instruct` | Typhoon model ID |
-| `WHISPER_MODEL` | `large-v3` | Whisper model size |
-| `WHISPER_DEVICE` | `cuda` | `cpu` or `cuda` |
-| `OMNIVOICE_DEVICE` | `cuda:0` | `cpu` or `cuda:0`; auto-falls back if unavailable |
-| `OMNIVOICE_SPEAKER_EN` | `taco` | English voice preset |
-| `OMNIVOICE_SPEAKER_TH` | `taco_th` | Thai voice preset |
+| `TYPHOON_API_KEY` | **Yes** | OpenTyphoon API key — used for LLM and ASR |
+| `TYPHOON_MODEL` | No | Default: `typhoon-v2.5-30b-a3b-instruct` |
+| `TYPHOON_ASR_MODEL` | No | Default: `typhoon-asr-realtime` |
+| `EDGE_TTS_VOICE_TH` | No | Thai TTS voice. Default: `th-TH-PremwadeeNeural` |
+| `EDGE_TTS_VOICE_EN` | No | English TTS voice. Default: `en-US-AriaNeural` |
+| `TOKEN_SERVER_PORT` | No | Default: `8080` |
 
-See `agent/.env.example` for the full list.
-
-### `frontend/.env`
-
-| Variable | Default | Description |
-|---|---|---|
-| `VITE_TOKEN_SERVER_URL` | `http://localhost:8080` | URL of the token/API server |
-
----
-
-## Architecture
-
-```
-User holds mic button
-  → browser publishes mic track to LiveKit room
-  → agent worker:
-      Silero VAD → Whisper large-v3 STT
-                 → Typhoon LLM  ← tokens stream word-by-word to UI transcript
-                 → OmniVoice TTS  ← sentence N+1 synthesised while N plays
-                 → audio frames back to room
-  → frontend plays audio + updates UI via data channel events
-```
-
-Pipeline states surfaced in the UI: **idle → listening → transcribing → thinking → speaking**
-
-LLM response appears word-by-word in the transcript at 60% opacity while the AI is generating, then snaps to full opacity when the turn is complete.
+See `backend/.env.example` for all options.
 
 ---
 
 ## Project structure
 
 ```
-├── agent/
-│   ├── agent.py            # LiveKit worker entrypoint + pipeline
-│   ├── token_server.py     # FastAPI: /api/token /api/chat /api/health /healthz
-│   ├── plugins/
-│   │   ├── stt_whisper.py  # Whisper STT with Silero VAD
-│   │   ├── llm_typhoon.py  # Typhoon LLM factory
-│   │   └── tts_omnivoice.py # OmniVoice TTS + pyttsx3 fallback
-│   ├── utils/
-│   │   ├── transcript.py   # publish_transcript() over data channel
-│   │   └── health.py       # Health check helpers
+├── backend/
+│   ├── token_server.py    # FastAPI: serves frontend + /api/ai, /api/stt, /api/tts, /api/health
 │   ├── requirements.txt
+│   ├── .env
 │   └── .env.example
 │
 └── frontend/
-    ├── src/
-    │   ├── routes/         # TanStack Router pages
-    │   ├── components/     # Header, MicButton, PipelineStatus, Transcript, …
-    │   ├── hooks/          # useLiveKitAgent, usePipelineStatus, useReconnect, …
-    │   └── lib/            # api.ts, types.ts, utils.ts
-    ├── package.json
-    └── .env.example
+    ├── Easy Shop.html      # Served at http://localhost:8080
+    ├── CLAUDE.md           # Frontend spec (design system, state model, AI wiring)
+    └── public/src/
+        ├── data.jsx        # Mock game catalog
+        ├── voice.jsx       # Typhoon ASR STT + edge-tts TTS via backend
+        ├── icons.jsx       # SVG icon set
+        ├── app.jsx         # Router + state (loads last)
+        ├── page-auth.jsx   # Login / register
+        ├── page-shop.jsx   # Game grid + hero banner
+        ├── page-product.jsx # Product detail + buy flow
+        ├── page-chat.jsx   # AI chat
+        ├── page-profile.jsx # Profile + settings
+        └── page-history.jsx # Purchase history
 ```
 
 ---

@@ -1,8 +1,5 @@
 # Python
-agent/.venv/
-agent/__pycache__/
-agent/plugins/__pycache__/
-agent/utils/__pycache__/
+backend/.venv/
 **/__pycache__/
 *.py[cod]
 *.pyo
@@ -14,15 +11,9 @@ build/
 *.so
 
 # Environment secrets — never commit real keys
-agent/.env
-frontend/.env
+backend/.env
 
-# Frontend build artifacts & dependencies
-frontend/node_modules/
-frontend/dist/
-frontend/.vite/
-
-# Claude Code local state (memory, session cache)
+# Claude Code local state
 .claude/
 
 # OS / editor noise
